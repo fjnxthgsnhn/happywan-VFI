@@ -1,22 +1,21 @@
 <#
 .SYNOPSIS
-  Set up happywan-VFI on Windows: Python venv, pinned packages, the pinned GIMM-VFI source checkout and (optionally) weights.
+  Set up happywan-VFI on Windows: Python venv, pinned packages and (optionally) the RIFE 4.25 weights.
 
 .DESCRIPTION
-  Weights are NOT downloaded unless you pass -DownloadWeights. GIMM-VFI code and weights are under the
-  S-Lab License 1.0 (non-commercial use only); setup fetches them from their own repositories and never
-  bundles them into this repository.
+  The RIFE network code is part of this repository (MIT, from Practical-RIFE). The weights file
+  flownet.pkl (~24 MB, MIT) is NOT downloaded unless you pass -DownloadWeights; it is checked
+  against the size and sha256 pinned in setup/third_party.json.
 
 .EXAMPLE
-  pwsh -NoProfile -File setup/setup.ps1                          # environment + GIMM-VFI source only
-  pwsh -NoProfile -File setup/setup.ps1 -DownloadWeights         # also download model R weights (~100 MB)
-  pwsh -NoProfile -File setup/setup.ps1 -WeightsFrom D:\models\gimm-vfi   # use weights you already have
+  pwsh -NoProfile -File setup/setup.ps1                          # environment only
+  pwsh -NoProfile -File setup/setup.ps1 -DownloadWeights         # also download RIFE 4.25 (~24 MB)
+  pwsh -NoProfile -File setup/setup.ps1 -WeightsFrom D:\models\rife4.25   # folder that holds flownet.pkl
 #>
 [CmdletBinding()]
 param(
     [string]$Python,
     [string]$TorchIndex,
-    [ValidateSet('r', 'f', 'all')][string]$Model = 'r',
     [string]$WeightsFrom,
     [switch]$DownloadWeights,
     [switch]$SkipTorch,
@@ -37,7 +36,7 @@ function Invoke-Checked {
 }
 
 Step 'Checking tools'
-foreach ($t in 'git', 'ffmpeg', 'ffprobe') {
+foreach ($t in 'ffmpeg', 'ffprobe') {
     if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { throw "$t was not found on PATH. Install it first." }
 }
 $uv = Get-Command uv -ErrorAction SilentlyContinue
@@ -63,21 +62,8 @@ Step 'Pinned packages'
 Install-Pkgs @('-r', (Join-Path $Root 'setup/requirements.txt'))
 Install-Pkgs @('--no-deps', '-e', $Root)
 
-$Src = $Pins.gimm_vfi_source
-$SrcDir = Join-Path $Root $Src.path
-Step "GIMM-VFI source $($Src.repo) @ $($Src.commit.Substring(0, 12))"
-if (-not (Test-Path (Join-Path $SrcDir '.git'))) {
-    Invoke-Checked 'git' @('clone', '--filter=blob:none', '--no-checkout', $Src.repo, $SrcDir)
-}
-Invoke-Checked 'git' @('-C', $SrcDir, 'fetch', '--quiet', 'origin', $Src.commit)
-Invoke-Checked 'git' @('-C', $SrcDir, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', $Src.commit)
-if (-not $WhatIf) {
-    $head = (& git -C $SrcDir rev-parse HEAD).Trim()
-    if ($head -ne $Src.commit) { throw "GIMM-VFI checkout is at $head, expected $($Src.commit)" }
-}
-
-$W = $Pins.gimm_vfi_weights
-$want = $W.files.PSObject.Properties | Where-Object { $Model -eq 'all' -or $_.Value.models -contains $Model }
+$W = $Pins.rife_weights
+$want = $W.files.PSObject.Properties
 function Test-Weight([string]$Path, $Meta) {
     if (-not (Test-Path $Path)) { return $false }
     if ((Get-Item $Path).Length -ne $Meta.size) { return $false }
@@ -96,25 +82,24 @@ if ($WeightsFrom) {
     }
     $Config['weights_dir'] = $dir
 } elseif ($DownloadWeights) {
-    Write-Host 'GIMM-VFI weights are licensed under the S-Lab License 1.0 (non-commercial use only).' -ForegroundColor Yellow
-    $dir = Join-Path $Root 'weights'
+    $dir = Join-Path $Root "weights/rife$($W.model)"
     New-Item -ItemType Directory -Force $dir | Out-Null
     foreach ($f in $want) {
         $dest = Join-Path $dir $f.Name
         if (Test-Weight $dest $f.Value) { Write-Host "  ok $($f.Name)"; continue }
-        $url = "https://huggingface.co/$($W.repo)/resolve/$($W.revision)/$($f.Name)"
-        Step "Downloading $($f.Name)"
+        $url = "https://huggingface.co/$($W.mirror_repo)/resolve/$($W.mirror_revision)/$($W.mirror_path)"
+        Step "Downloading RIFE $($W.model) $($f.Name) (MIT)"
         if ($WhatIf) { Write-Host "  [what-if] $url"; continue }
         $part = "$dest.part"
         Invoke-WebRequest -Uri $url -OutFile $part
         if (-not (Test-Weight $part $f.Value)) { Remove-Item $part -ErrorAction SilentlyContinue; throw "sha256 mismatch for $($f.Name)" }
         Move-Item -Force $part $dest
     }
-    $Config['weights_dir'] = $dir
+    $Config.Remove('weights_dir')
 } else {
     Write-Host 'Weights were not installed. Re-run with -DownloadWeights or -WeightsFrom <folder>.' -ForegroundColor Yellow
 }
-if ($Config.Count -and -not $WhatIf) {
+if (-not $WhatIf) {
     New-Item -ItemType Directory -Force $LocalDir | Out-Null
     $Config | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $LocalDir 'config.json')
 }

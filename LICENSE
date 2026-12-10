@@ -20,6 +20,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-This license covers only the files in this repository. GIMM-VFI code and
-weights, which setup downloads from their own sources, are licensed separately
-(S-Lab License 1.0, non-commercial use only). See THIRD_PARTY_NOTICES.md.
+The RIFE network code in src/happywan_vfi/rife/ is adapted from Practical-RIFE
+(MIT, Copyright (c) 2021 hzwer); see src/happywan_vfi/rife/LICENSE-RIFE and
+THIRD_PARTY_NOTICES.md.

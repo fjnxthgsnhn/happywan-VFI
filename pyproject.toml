@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "happywan-vfi"
-version = "0.1.0"
-description = "Detect the repeated frames in Renoise HappyWan 24 fps videos and rebuild them with GIMM-VFI frame interpolation."
+version = "0.2.0"
+description = "Detect the repeated frames in Renoise HappyWan 24 fps videos and rebuild them with RIFE frame interpolation."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -16,3 +16,6 @@ happywan-vfi = "happywan_vfi.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"happywan_vfi.rife" = ["LICENSE-RIFE"]

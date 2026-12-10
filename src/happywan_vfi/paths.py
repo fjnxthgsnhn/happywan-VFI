@@ -23,21 +23,12 @@ def config() -> dict:
         return {}
 
 
-def gimm_source_dir(override: str | None = None) -> Path:
-    """Folder that contains the ``gimmvfi`` package and ``configs/`` from the pinned GIMM-VFI checkout."""
-    for p in (override, os.environ.get("HAPPYWAN_VFI_GIMM_SRC"), config().get("gimm_source_dir")):
-        if p:
-            return Path(p)
-    return ROOT / pins()["gimm_vfi_source"]["path"]
-
-
 def weights_dir(override: str | None = None) -> Path:
     for p in (override, os.environ.get("HAPPYWAN_VFI_WEIGHTS"), config().get("weights_dir")):
         if p:
             return Path(p)
-    return ROOT / "weights"
+    return ROOT / "weights" / ("rife" + pins()["rife_weights"]["model"])
 
 
-def weight_files(model: str) -> dict:
-    files = pins()["gimm_vfi_weights"]["files"]
-    return {name: meta for name, meta in files.items() if model in meta["models"]}
+def weight_files() -> dict:
+    return pins()["rife_weights"]["files"]

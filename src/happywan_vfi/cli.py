@@ -79,9 +79,9 @@ def cmd_fix(a) -> int:
     log(f"repeats: {len(det.repeats)} of {info.frames} frames (effective {det.effective_fps:.2f} fps), phase {det.phase}", a.quiet)
     engine = None
     if a.mode != "drop" and det.repeats or a.mode == "retime":
-        from .engine import GimmVFI
-        log(f"loading GIMM-VFI ({a.model}) on {a.device}", a.quiet)
-        engine = GimmVFI(a.model, a.device, a.weights_dir, a.gimm_source, a.ds_factor)
+        from .engine import RifeVFI
+        log(f"loading RIFE {paths.pins()['rife_weights']['model']} on {a.device}", a.quiet)
+        engine = RifeVFI(a.device, a.weights_dir, a.scale, a.fp16)
     from .process import rebuild
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.stem + ".partial" + out.suffix)
@@ -90,9 +90,9 @@ def cmd_fix(a) -> int:
     check = probe(str(out))
     report = {"tool": "happywan-vfi", "version": __version__, "input": info.as_dict(), "output": check.as_dict(),
               "detection": det.summary(), "rebuild": stats,
-              "model": None if engine is None else {"name": f"GIMM-VFI-{a.model.upper()}", "ds_factor": a.ds_factor,
-                                                    "source_commit": paths.pins()["gimm_vfi_source"]["commit"],
-                                                    "weights_revision": paths.pins()["gimm_vfi_weights"]["revision"]}}
+              "model": None if engine is None else {"name": "RIFE " + paths.pins()["rife_weights"]["model"], "scale": a.scale,
+                                                    "fp16": engine.fp16, "source_commit": paths.pins()["rife_source"]["commit"],
+                                                    "weights_sha256": paths.weight_files()["flownet.pkl"]["sha256"]}}
     rp = Path(a.report) if a.report else out.with_suffix(".report.json")
     rp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     log(f"wrote {out} ({stats['frames_out']} frames @ {stats['fps_out_float']} fps; interpolated {stats['interpolated']}, "
@@ -108,7 +108,7 @@ def cmd_doctor(a) -> int:
     def add(name, ok, detail=""):
         checks.append({"check": name, "ok": bool(ok), "detail": detail})
 
-    for t in ("ffmpeg", "ffprobe", "git"):
+    for t in ("ffmpeg", "ffprobe"):
         add(t, shutil.which(t), shutil.which(t) or "not on PATH")
     try:
         import torch
@@ -117,33 +117,18 @@ def cmd_doctor(a) -> int:
         add("cuda device", cuda, ", ".join(f"{i}: {torch.cuda.get_device_name(i)}" for i in range(torch.cuda.device_count())) if cuda else "no CUDA device")
     except Exception as e:  # noqa: BLE001
         add("torch", False, repr(e))
-    try:
-        import cupy
-        k = cupy.ElementwiseKernel("float32 x", "float32 y", "y = x * 2", "happywan_vfi_doctor")
-        x = k(cupy.arange(4, dtype=cupy.float32)).sum().item()  # compiles a kernel: needs the CUDA 12.x toolkit
-        add("cupy", x == 12, f"{cupy.__version__} (kernel compile ok, CUDA at {cupy.cuda.get_cuda_path()})")
-    except Exception as e:  # noqa: BLE001
-        add("cupy", False, repr(e))
-    pins = paths.pins()
-    src = paths.gimm_source_dir(a.gimm_source)
-    head = ""
-    if (src / ".git").exists():
-        head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    want = pins["gimm_vfi_source"]["commit"]
-    add("GIMM-VFI source", (src / "gimmvfi").is_dir() and (head == want or not head), f"{src} @ {head or 'no git metadata'} (pinned {want[:12]})")
     from .engine import check_weights
     wdir = paths.weights_dir(a.weights_dir)
-    for m in ("r", "f"):
-        probs = check_weights(m, wdir, verify_hash=not a.fast)
-        add(f"weights model {m}", not probs, str(wdir) if not probs else "; ".join(probs))
-    ok_r = all(c["ok"] for c in checks if c["check"] != "weights model f")
+    probs = check_weights(wdir, verify_hash=not a.fast)
+    add(f"RIFE {paths.pins()['rife_weights']['model']} weights", not probs, str(wdir) if not probs else "; ".join(probs))
+    ok = all(c["ok"] for c in checks)
     if a.json:
-        print(json.dumps({"ok": ok_r, "checks": checks}, ensure_ascii=False, indent=2))
+        print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=2))
     else:
         for c in checks:
             print(f"[{'ok' if c['ok'] else '--'}] {c['check']}: {c['detail']}")
-        print("ready (model r)" if ok_r else "not ready")
-    return 0 if ok_r else 1
+        print("ready" if ok else "not ready")
+    return 0 if ok else 1
 
 
 def cmd_selftest(a) -> int:
@@ -158,9 +143,9 @@ def cmd_selftest(a) -> int:
     info, mad, det = detect(str(src), ns, False)
     ok_detect = abs(det.effective_fps - 18.0) < 0.6 and det.phase is not None
     log(f"input: {len(det.repeats)} repeats, effective {det.effective_fps:.2f} fps, phase {det.phase}")
-    from .engine import GimmVFI
+    from .engine import RifeVFI
     from .process import rebuild
-    engine = GimmVFI(a.model, a.device, a.weights_dir, a.gimm_source)
+    engine = RifeVFI(a.device, a.weights_dir)
     out = work / "synthetic_fixed.mp4"
     stats = rebuild(info, str(out), det.repeats, mad, "replace", None, engine)
     _, _, det2 = detect(str(out), ns, False)
@@ -184,15 +169,16 @@ def main(argv=None) -> int:
     add_detect_args(pa)
     pa.set_defaults(func=cmd_analyze)
 
-    pf = sub.add_parser("fix", help="remove repeats and rebuild with GIMM-VFI")
+    pf = sub.add_parser("fix", help="remove repeats and rebuild with RIFE")
     pf.add_argument("input")
     pf.add_argument("output")
     pf.add_argument("--mode", choices=("replace", "drop", "retime"), default="replace",
                     help="replace: interpolate only the repeat slots (default); drop: keep unique frames only; retime: uniform --fps grid")
     pf.add_argument("--fps", type=float, help="output frame rate for --mode retime")
-    pf.add_argument("--model", choices=("r", "f"), default="r", help="GIMM-VFI-R (RAFT flow, default) or GIMM-VFI-F (FlowFormer flow)")
-    pf.add_argument("--device", default="cuda:0", help="torch CUDA device (default cuda:0)")
-    pf.add_argument("--ds-factor", type=float, default=1.0, help="GIMM-VFI internal downscale; lower it (e.g. 0.5) for large frames")
+    pf.add_argument("--device", default="cuda:0", help="torch device (default cuda:0; 'cpu' works but is slow)")
+    pf.add_argument("--scale", type=float, default=1.0, choices=(0.25, 0.5, 1.0, 2.0, 4.0),
+                    help="RIFE flow scale: 0.5 for 4K input (default 1)")
+    pf.add_argument("--fp16", action="store_true", help="half precision on CUDA (faster, slightly less exact)")
     pf.add_argument("--crf", type=int, default=14)
     pf.add_argument("--preset", default="slow")
     pf.add_argument("--report", help="report JSON path (default: <output>.report.json)")
@@ -202,20 +188,18 @@ def main(argv=None) -> int:
     add_detect_args(pf)
     pf.set_defaults(func=cmd_fix)
 
-    pd = sub.add_parser("doctor", help="check ffmpeg, CUDA, cupy, GIMM-VFI source and weights")
+    pd = sub.add_parser("doctor", help="check ffmpeg, torch/CUDA and the RIFE weights")
     pd.add_argument("--json", action="store_true")
     pd.add_argument("--fast", action="store_true", help="skip sha256 of weight files")
     pd.set_defaults(func=cmd_doctor)
 
     ps = sub.add_parser("selftest", help="synthetic end-to-end test on the GPU")
-    ps.add_argument("--model", choices=("r", "f"), default="r")
     ps.add_argument("--device", default="cuda:0")
     ps.add_argument("--keep", help="keep test files in this folder")
     ps.set_defaults(func=cmd_selftest)
 
     for q in (pf, pd, ps):
-        q.add_argument("--weights-dir", help="folder with the GIMM-VFI .safetensors files (else HAPPYWAN_VFI_WEIGHTS, .local/config.json, ./weights)")
-        q.add_argument("--gimm-source", help="pinned kijai/ComfyUI-GIMM-VFI checkout (else HAPPYWAN_VFI_GIMM_SRC, .local/config.json, ./third_party)")
+        q.add_argument("--weights-dir", help="folder with RIFE flownet.pkl (else HAPPYWAN_VFI_WEIGHTS, .local/config.json, ./weights/rife4.25)")
 
     a = p.parse_args(argv)
     try:

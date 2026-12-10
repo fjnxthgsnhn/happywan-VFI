@@ -66,18 +66,22 @@ def read_frames(path: str, width: int, height: int, pix_fmt: str = "rgb24", scal
     size = w * h * ch
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-map", "0:v:0", "-fps_mode", "passthrough", *vf,
                              "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    finished = False
     try:
         while True:
             buf = proc.stdout.read(size)
             if len(buf) < size:
+                finished = True
                 break
             arr = np.frombuffer(buf, np.uint8)
             yield arr.reshape(h, w) if ch == 1 else arr.reshape(h, w, ch)
     finally:
+        if not finished:  # the caller stopped early: stop ffmpeg instead of reporting its broken pipe
+            proc.kill()
         proc.stdout.close()
         err = proc.stderr.read().decode(errors="replace")
         proc.stderr.close()
-        if proc.wait() not in (0, None) and err.strip():
+        if proc.wait() not in (0, None) and finished and err.strip():
             raise ToolError(err.strip())
 
 

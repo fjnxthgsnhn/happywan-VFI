@@ -1,2 +1,2 @@
-"""happywan-VFI: find repeated frames in HappyWan videos and rebuild them with GIMM-VFI."""
-__version__ = "0.1.0"
+"""happywan-VFI: find repeated frames in HappyWan videos and rebuild them with RIFE."""
+__version__ = "0.2.0"

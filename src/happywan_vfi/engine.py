@@ -1,12 +1,9 @@
-"""GIMM-VFI inference without ComfyUI.
+"""RIFE v4.25 frame interpolation (Practical-RIFE, MIT).
 
-Loads the ``gimmvfi`` package from the pinned kijai/ComfyUI-GIMM-VFI checkout (fetched by setup, not
-redistributed here) and the Kijai safetensors weights, the same way the ComfyUI loader node does.
-GIMM-VFI code and weights are under the S-Lab License 1.0 (non-commercial use only).
+The network code is vendored in ``happywan_vfi.rife``; the weights (``flownet.pkl``) are fetched by
+setup and checked against the size and sha256 pinned in ``setup/third_party.json``.
 """
 import hashlib
-import sys
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -22,10 +19,10 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def check_weights(model: str, weights_dir: Path, verify_hash: bool = True) -> list[str]:
-    """Return a list of problems (empty when all weight files for ``model`` are present and match the pins)."""
+def check_weights(weights_dir: Path, verify_hash: bool = True) -> list[str]:
+    """Return a list of problems (empty when the weight files are present and match the pins)."""
     problems = []
-    for name, meta in paths.weight_files(model).items():
+    for name, meta in paths.weight_files().items():
         p = weights_dir / name
         if not p.is_file():
             problems.append(f"missing {p}")
@@ -36,79 +33,69 @@ def check_weights(model: str, weights_dir: Path, verify_hash: bool = True) -> li
     return problems
 
 
-class GimmVFI:
-    def __init__(self, model: str = "r", device: str = "cuda:0", weights_dir: str | None = None,
-                 source_dir: str | None = None, ds_factor: float = 1.0, verify_hash: bool = True):
+# flownet.pkl also stores training-only modules (distillation teacher, time encoder) that inference never uses
+TRAINING_ONLY = ("teacher.", "caltime.")
+
+
+def load_state(path: Path) -> dict:
+    """Load flownet.pkl without unpickling arbitrary objects, drop the DataParallel ``module.`` prefix and
+    the training-only modules. Everything else is loaded strictly."""
+    import torch
+    sd = torch.load(str(path), map_location="cpu", weights_only=True)
+    sd = {k[len("module."):] if k.startswith("module.") else k: v for k, v in sd.items()}
+    return {k: v for k, v in sd.items() if not k.startswith(TRAINING_ONLY)}
+
+
+class RifeVFI:
+    def __init__(self, device: str = "cuda:0", weights_dir: str | None = None, scale: float = 1.0,
+                 fp16: bool = False, verify_hash: bool = True):
         import torch
-        import yaml
-        from omegaconf import OmegaConf
-        from safetensors.torch import load_file
+        from .rife.ifnet import IFNet
 
-        if model not in ("r", "f"):
-            raise ValueError("model must be 'r' (RAFT flow) or 'f' (FlowFormer flow)")
-        src = paths.gimm_source_dir(source_dir)
-        if not (src / "gimmvfi").is_dir():
-            raise FileNotFoundError(f"GIMM-VFI source not found at {src}; run setup first")
+        if scale not in (0.25, 0.5, 1.0, 2.0, 4.0):
+            raise ValueError("scale must be one of 0.25, 0.5, 1, 2, 4")
         wdir = paths.weights_dir(weights_dir)
-        problems = check_weights(model, wdir, verify_hash)
+        problems = check_weights(wdir, verify_hash)
         if problems:
-            raise FileNotFoundError("GIMM-VFI weights not ready: " + "; ".join(problems))
-        if not torch.cuda.is_available():
-            raise RuntimeError("GIMM-VFI needs a CUDA GPU (its warping kernels run through cupy)")
-
-        # upstream code uses deprecated torch APIs; keep the console readable
-        warnings.filterwarnings("ignore", category=FutureWarning, message=r".*torch\.cuda\.amp\.autocast.*")
-        warnings.filterwarnings("ignore", category=UserWarning, message=r".*torch\.meshgrid.*")
-        if str(src) not in sys.path:
-            sys.path.insert(0, str(src))
-        from gimmvfi.generalizable_INR.configs import GIMMVFIConfig
-        from gimmvfi.utils.utils import InputPadder, RaftArgs, easydict_to_dict
-
-        self.torch, self.InputPadder = torch, InputPadder
+            raise FileNotFoundError("RIFE weights not ready: " + "; ".join(problems))
+        self.torch = torch
         self.device = torch.device(device)
-        torch.cuda.set_device(self.device)  # cupy kernels run on the current CUDA device
-        self.ds_factor = ds_factor
-        self.model_name = model
+        if self.device.type == "cuda":
+            if not torch.cuda.is_available():
+                raise RuntimeError("CUDA is not available; pass --device cpu to run slowly on the CPU")
+            torch.cuda.set_device(self.device)
+            torch.backends.cudnn.benchmark = True
+        self.fp16 = fp16 and self.device.type == "cuda"
+        self.scale = scale
+        self.scale_list = [16 / scale, 8 / scale, 4 / scale, 2 / scale, 1 / scale]
+        self.align = max(128, int(128 / scale))
+        net = IFNet()
+        net.load_state_dict(load_state(wdir / "flownet.pkl"), strict=True)
+        net = net.eval().to(self.device)
+        self.net = net.half() if self.fp16 else net
 
-        cfg_path = src / "configs" / "gimmvfi" / ("gimmvfi_r_arb.yaml" if model == "r" else "gimmvfi_f_arb.yaml")
-        with open(cfg_path, encoding="utf-8") as f:
-            cfg = OmegaConf.create(easydict_to_dict(yaml.load(f, Loader=yaml.FullLoader)))
-        cfg = OmegaConf.merge(GIMMVFIConfig.create(cfg.arch), cfg.arch)
-        if model == "r":
-            from gimmvfi.generalizable_INR.gimmvfi_r import GIMMVFI_R
-            from gimmvfi.generalizable_INR.raft import RAFT
-            net = GIMMVFI_R(torch.float32, cfg)
-            flow = RAFT(RaftArgs(small=False, mixed_precision=False, alternate_corr=False))
-            flow.load_state_dict(load_file(str(wdir / "raft-things_fp32.safetensors")), strict=True)
-            main_w = "gimmvfi_r_arb_lpips_fp32.safetensors"
-        else:
-            from gimmvfi.generalizable_INR.gimmvfi_f import GIMMVFI_F
-            from gimmvfi.generalizable_INR.flowformer.core.FlowFormer.LatentCostFormer.transformer import FlowFormer
-            from gimmvfi.generalizable_INR.flowformer.configs.submission import get_cfg
-            net = GIMMVFI_F(torch.float32, cfg)
-            flow = FlowFormer(get_cfg().latentcostformer)
-            flow.load_state_dict(load_file(str(wdir / "flowformer_sintel_fp32.safetensors")), strict=True)
-            main_w = "gimmvfi_f_arb_lpips_fp32.safetensors"
-        net.load_state_dict(load_file(str(wdir / main_w)), strict=False)  # strict=False as in the reference loader
-        net.flow_estimator = flow.to(self.device)
-        self.net = net.eval().to(self.device)
+    def _tensor(self, a: np.ndarray):
+        torch = self.torch
+        x = torch.from_numpy(np.array(a, copy=True)).to(self.device).permute(2, 0, 1)[None]
+        x = x.half() if self.fp16 else x.float()
+        return x / 255.0
 
     def interpolate(self, a: np.ndarray, b: np.ndarray, ts: list[float]) -> list[np.ndarray]:
         """Frames between RGB uint8 frames ``a`` (t=0) and ``b`` (t=1) at each time in ``ts`` (0 < t < 1)."""
         torch = self.torch
         if not ts:
             return []
-        with torch.no_grad():
-            x0 = torch.from_numpy(np.array(a, copy=True)).permute(2, 0, 1)[None].float().div(255).to(self.device)
-            x1 = torch.from_numpy(np.array(b, copy=True)).permute(2, 0, 1)[None].float().div(255).to(self.device)
-            pad = self.InputPadder(x0.shape, 32)
-            x0, x1 = pad.pad(x0, x1)
-            xs = torch.cat((x0.unsqueeze(2), x1.unsqueeze(2)), dim=2)
-            coords = [(self.net.sample_coord_input(1, xs.shape[-2:], [t], device=self.device, upsample_ratio=self.ds_factor), None) for t in ts]
-            steps = [t * torch.ones(1, device=self.device) for t in ts]
-            preds = self.net(xs, coords, t=steps, ds_factor=self.ds_factor)["imgt_pred"]
+        F = torch.nn.functional
+        with torch.inference_mode():
+            x0, x1 = self._tensor(a), self._tensor(b)
+            h, w = x0.shape[2:]
+            ph = (self.align - h % self.align) % self.align
+            pw = (self.align - w % self.align) % self.align
+            x0, x1 = F.pad(x0, (0, pw, 0, ph)), F.pad(x1, (0, pw, 0, ph))
             out = []
-            for p in preds:
-                img = pad.unpad(p)[0].clamp(0, 1).permute(1, 2, 0).cpu().numpy()
-                out.append((img * 255 + 0.5).astype(np.uint8))
+            for t in ts:
+                step = torch.full((1, 1, 1, 1), float(t), device=self.device, dtype=x0.dtype)
+                y = self.net(x0, x1, step, self.scale_list)[0, :, :h, :w]
+                y = (y.float().clamp(0, 1) * 255 + 0.5).byte().permute(1, 2, 0).cpu().numpy()
+                out.append(y)
             return out
