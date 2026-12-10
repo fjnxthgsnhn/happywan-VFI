@@ -6,8 +6,7 @@ __pycache__/
 build/
 dist/
 
-# weights fetched by setup (not stored in the repository); third_party/ held the old GIMM-VFI checkout
-third_party/
+# weights fetched by setup (not stored in the repository)
 weights/
 
 # media and run outputs
