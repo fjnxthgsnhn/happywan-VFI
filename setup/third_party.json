@@ -1,0 +1,25 @@
+{
+  "python": "3.12",
+  "torch": {
+    "version": "2.14.1",
+    "torchvision": "0.29.1",
+    "index_url": "https://download.pytorch.org/whl/cu130"
+  },
+  "gimm_vfi_source": {
+    "repo": "https://github.com/kijai/ComfyUI-GIMM-VFI.git",
+    "commit": "4c9a3123762af85e7c796e41737da0b70c75d72d",
+    "path": "third_party/ComfyUI-GIMM-VFI",
+    "license": "S-Lab License 1.0 (non-commercial)"
+  },
+  "gimm_vfi_weights": {
+    "repo": "Kijai/GIMM-VFI_safetensors",
+    "revision": "c1089661cf9ac6dcc32fa375ff698f06b3412aff",
+    "license": "S-Lab License 1.0 (non-commercial)",
+    "files": {
+      "gimmvfi_r_arb_lpips_fp32.safetensors": {"sha256": "897b892e7ee481f2e5c09e59661b645abbd6c9aba9c0c01346bbe31aa569e277", "size": 79204556, "models": ["r"]},
+      "raft-things_fp32.safetensors": {"sha256": "ba7cb7781f9f67030e2f6acc4151ac8701b633d93d39e8d61991f2b472a0e45a", "size": 21062368, "models": ["r"]},
+      "gimmvfi_f_arb_lpips_fp32.safetensors": {"sha256": "d4da52e7eb636987e0b11c7697bcd35ac4d2172d0227df425e23c1db740fce52", "size": 122632368, "models": ["f"]},
+      "flowformer_sintel_fp32.safetensors": {"sha256": "09beaae9b20b924881da175993d0e59535e88beec87363c3a1164184bb914310", "size": 64932100, "models": ["f"]}
+    }
+  }
+}

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "happywan-vfi"
+version = "0.1.0"
+description = "Detect the repeated frames in Renoise HappyWan 24 fps videos and rebuild them with GIMM-VFI frame interpolation."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []  # installed by setup/setup.ps1 or setup/setup.sh from pinned files
+
+[project.scripts]
+happywan-vfi = "happywan_vfi.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

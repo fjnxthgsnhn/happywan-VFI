@@ -1,0 +1,20 @@
+# environments and local settings
+.venv/
+.local/
+__pycache__/
+*.egg-info/
+build/
+dist/
+
+# fetched by setup (third-party code and weights are not redistributed here)
+third_party/
+weights/
+
+# media and run outputs
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.report.json
+selftest-out/
